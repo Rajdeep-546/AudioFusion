@@ -1,0 +1,110 @@
+<Window x:Class="AudioFusion.MainWindow" Title="AudioFusion" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid x:Name="Root" Loaded="Start" Padding="24">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <TextBlock Text="AudioFusion" Style="{StaticResource TitleTextBlockStyle}" Margin="12,0,0,12" />
+    <Pivot x:Name="Pages" Grid.Row="1" SelectionChanged="PageChanged">
+      <PivotItem Header="Bluetooth">
+        <ScrollViewer>
+          <StackPanel Padding="12,16,12,24" Spacing="14">
+            <TextBlock Text="Paired audio sources" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="Select a phone to receive its audio through the Windows playback device." TextWrapping="Wrap" />
+            <ListView x:Name="Sources" AutomationProperties.Name="Paired audio sources" DisplayMemberPath="Name" MinHeight="76" MaxHeight="240" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Connect" Click="Connect" />
+              <Button Content="Disconnect" Click="Disconnect" />
+            </StackPanel>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <Expander Header="Pair a nearby device" HorizontalAlignment="Stretch">
+              <StackPanel Spacing="10">
+                <Button Content="Find discoverable devices" Click="Scan" />
+                <ComboBox x:Name="Nearby" Header="Nearby Bluetooth devices" DisplayMemberPath="Name" />
+                <Button Content="Pair selected device" Click="Pair" />
+                <TextBlock x:Name="PairStatus" TextWrapping="Wrap" />
+              </StackPanel>
+            </Expander>
+          </StackPanel>
+        </ScrollViewer>
+      </PivotItem>
+      <PivotItem Header="Wi-Fi">
+        <ScrollViewer>
+          <StackPanel Padding="12,16,12,24" Spacing="14">
+            <TextBlock Text="Android playback" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="Use AudioFusion Companion on the same private network. Switch your listening device anytime in Mixer." TextWrapping="Wrap" />
+            <ComboBox x:Name="Receivers" Header="Wi-Fi source to manage" SelectionChanged="ChooseReceiver" DisplayMemberPath="Label"/>
+            <ComboBox x:Name="Interfaces" Header="Local network address" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Create invitation" Click="StartWifi" />
+              <Button Content="Stop receiver" Click="StopWifi" />
+            </StackPanel>
+            <TextBlock Text="Scan with a phone camera that supports copying QR text, then paste the invitation into AudioFusion Companion." TextWrapping="Wrap"/>
+            <Image x:Name="InvitationCode" Width="190" Height="190" HorizontalAlignment="Left" Visibility="Collapsed" AutomationProperties.Name="Private Wi-Fi invitation QR code"/>
+            <TextBox x:Name="Invite" Header="Private invitation for Android" IsReadOnly="True" TextWrapping="Wrap" />
+            <TextBlock x:Name="WifiStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+          </StackPanel>
+        </ScrollViewer>
+      </PivotItem>
+      <PivotItem Header="Mixer">
+        <ScrollViewer>
+          <StackPanel Padding="12,16,12,24" Spacing="14">
+            <TextBlock Text="Wi-Fi playback" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <ComboBox x:Name="Output" SelectionChanged="SelectEndpoint" Header="Output device" DisplayMemberPath="Name" MinWidth="240" />
+            <TextBlock x:Name="RouteInfo" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/><Button Content="Refresh outputs" Click="RefreshOutputs" />
+            <TextBlock Text="Wi-Fi carries uncompressed 48 kHz, 16-bit stereo. Windows negotiates the headphone codec. Buffering applies to new receivers." TextWrapping="Wrap" />
+            <ComboBox x:Name="Profile" Header="Buffering profile" SelectedIndex="1">
+              <x:String>Low latency · 30 ms</x:String>
+              <x:String>Balanced · 60 ms</x:String>
+              <x:String>High stability · 150 ms</x:String>
+            </ComboBox>
+            <Slider x:Name="Gain" Header="Selected Wi-Fi source volume" Maximum="100" Value="100" ValueChanged="AdjustGain" />
+            <ToggleSwitch x:Name="Mute" Header="Mute selected Wi-Fi source" Toggled="AdjustMute" />
+            <TextBlock Text="Windows output" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="These controls affect everything playing through the selected output." TextWrapping="Wrap" />
+            <Slider x:Name="Master" Header="Device volume" Maximum="100" ValueChanged="SetMasterVolume" />
+            <ToggleSwitch x:Name="MasterMute" Header="Mute output device" Toggled="SetMasterMute" />
+            <TextBlock Text="Output level" />
+            <ProgressBar x:Name="Meter" AutomationProperties.Name="Measured output peak" Maximum="100" />
+            <Expander Header="Application volumes" HorizontalAlignment="Stretch">
+              <StackPanel Spacing="10">
+                <Button Content="Find audio sessions" Click="LoadSessions"/>
+                <ComboBox x:Name="Sessions" Header="Application on this output" DisplayMemberPath="Name" SelectionChanged="SelectSession"/>
+                <Slider x:Name="SessionGain" Header="Application volume" Maximum="100" IsEnabled="False" ValueChanged="ChangeSessionGain"/>
+                <ToggleSwitch x:Name="SessionMute" Header="Mute application" IsEnabled="False" Toggled="ChangeSessionMute"/>
+              </StackPanel>
+            </Expander>
+            <TextBlock x:Name="MixerStatus" TextWrapping="Wrap" />
+          </StackPanel>
+        </ScrollViewer>
+      </PivotItem>
+      <PivotItem Header="Diagnostics">
+        <StackPanel Padding="12,16,12,24" Spacing="12">
+          <TextBlock Text="Audio engine" Style="{StaticResource SubtitleTextBlockStyle}"/>
+          <TextBlock x:Name="Diagnostics" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+          <Button Content="Inspect Bluetooth adapter" Click="InspectAdapter"/><Button Content="Codec selection · managed by Windows" IsEnabled="False"/><Button x:Name="TraceAction" Content="Start diagnostic trace" Click="TraceToggle"/><StackPanel Orientation="Horizontal" Spacing="8"><Button Content="Mark quality change" Click="MarkQuality"/><Button Content="Export report" Click="ExportReport"/></StackPanel><TextBlock x:Name="TraceFeedback" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/><Button Content="Refresh readings" Click="RefreshDiagnostics"/>
+        </StackPanel>
+      </PivotItem>
+      <PivotItem Header="Settings">
+        <ScrollViewer>
+          <StackPanel Padding="12,16,12,24" Spacing="14">
+            <ToggleSwitch x:Name="KeepRunning" Header="Keep audio running when the window closes" IsOn="False"/>
+            <TextBlock Text="Reopen AudioFusion or exit from its notification area icon." TextWrapping="Wrap"/>
+            <ComboBox x:Name="Theme" Header="Appearance" SelectionChanged="ThemeChanged">
+              <x:String>System</x:String>
+              <x:String>Light</x:String>
+              <x:String>Dark</x:String>
+            </ComboBox>
+          </StackPanel>
+        </ScrollViewer>
+      </PivotItem>
+    </Pivot>
+  </Grid>
+</Window>
+
+
+
+
+
+
+

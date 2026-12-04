@@ -1,0 +1,13 @@
+node_modules/
+**/bin/
+**/obj/
+**/out/
+**/.gradle/
+**/.kotlin/
+**/build/
+**/local.properties
+**/.idea/
+*.jks
+*.keystore
+.env
+.env.*
