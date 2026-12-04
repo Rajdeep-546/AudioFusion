@@ -1,4 +1,4 @@
-param([string]$Compiler, [version]$Version = "0.3.0")
+param([string]$Compiler, [version]$Version = "0.5.0")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if (!$Compiler) {
@@ -35,3 +35,4 @@ try {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }
+

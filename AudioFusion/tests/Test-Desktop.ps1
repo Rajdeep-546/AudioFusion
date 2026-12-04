@@ -15,7 +15,7 @@ try {
     }
     if (!$window) { throw 'Main window did not appear.' }
     $scope = [System.Windows.Automation.TreeScope]::Descendants
-    foreach ($tab in 'Bluetooth','Wi-Fi','Mixer','Diagnostics','Settings') {
+    foreach ($tab in 'Overview','Bluetooth','Wi-Fi','Mixer','Diagnostics','Settings') {
         $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$tab)
         $element = $null
         for ($n=0; $n -lt 30 -and !$element; $n++) {
@@ -38,10 +38,24 @@ try {
             (Find-Control $name -ByName).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Start-Sleep -Milliseconds 400
         }
+        Select-Page 'Diagnostics'
+        $expander=Find-Control 'Wireless stability' -ByName
+        $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Find-Control 'Check wireless stability' -ByName).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        for ($sample=0; $sample -lt 150; $sample++) {
+            Start-Sleep -Milliseconds 250
+            $report=(Find-Control WirelessResult).Current.Name
+            if ($report -match 'Estimated coexistence risk:') { break }
+        }
+        if ($report -notmatch 'Estimated coexistence risk:') { throw "Wireless snapshot failed: $report" }
+        Write-Output $report
         Select-Page 'Wi-Fi'
         (Find-Control 'Create invitation' -ByName).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Start-Sleep -Milliseconds 800
-        $invite = (Find-Control Invite).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        for ($attempt=0; $attempt -lt 50; $attempt++) {
+            Start-Sleep -Milliseconds 200
+            $invite = (Find-Control Invite).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($invite) { break }
+        }
         if (!$invite) { throw 'The app could not create an invitation on this host.' }
         $fields = $invite.Split(',')
         Add-Type -TypeDefinition @"
@@ -88,4 +102,8 @@ public static class TestPcmSender {
     }
     $process.Dispose()
 }
+
+
+
+
 

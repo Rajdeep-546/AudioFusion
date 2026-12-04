@@ -45,12 +45,18 @@ internal sealed class WifiReceiver : IAsyncDisposable
                     using var tls = new SslStream(client.GetStream());
                     using var handshake = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                     handshake.CancelAfter(TimeSpan.FromSeconds(8));
-                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = identity }, handshake.Token);
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ApplicationProtocols = new List<SslApplicationProtocol>{ new("audiofusion-wlan1") }, ServerCertificate = identity }, handshake.Token);
                     byte[] hello = new byte[36];
                     await tls.ReadExactlyAsync(hello, handshake.Token);
                     if (!hello.AsSpan(0,4).SequenceEqual("AF01"u8) || !CryptographicOperations.FixedTimeEquals(ticket, hello.AsSpan(4))) continue;
                     await tls.WriteAsync(new byte[]{1}, stop.Token);
                     status("Streaming • stereo PCM, 48 kHz, 16 bit");
+                    if(tls.NegotiatedApplicationProtocol == new SslApplicationProtocol("audiofusion-wlan1")) {
+                        var metadata=new byte[4];
+                        await tls.ReadExactlyAsync(metadata,handshake.Token);
+                        PhoneFrequency=BinaryPrimitives.ReadInt32BigEndian(metadata);
+                    }
+                    Streaming=true;
                     await Play(tls, status);
                     return;
                 } catch (Exception ex) when (!stop.IsCancellationRequested) {
@@ -61,12 +67,15 @@ internal sealed class WifiReceiver : IAsyncDisposable
                 }
             }
         } catch (Exception) when (stop.IsCancellationRequested) { }
-        finally { listener.Stop(); status("Receiver stopped. Generate a new invitation to stream again."); }
+        finally { Streaming=false; listener.Stop(); status("Receiver stopped. Generate a new invitation to stream again."); }
     }
     private long frames;
     private long resets;
     public long FrameCount => Interlocked.Read(ref frames);
     public long BufferResets => Interlocked.Read(ref resets);
+    public bool Finished => loop.IsCompleted;
+    public volatile bool Streaming;
+    public volatile int PhoneFrequency;
     private bool used;
     private async Task Play(SslStream tls, Action<string> status)
     {
@@ -131,5 +140,7 @@ internal sealed class WifiReceiver : IAsyncDisposable
         try { await loop; } finally { identity.Dispose(); stop.Dispose(); CryptographicOperations.ZeroMemory(ticket); }
     }
 }
+
+
 
 

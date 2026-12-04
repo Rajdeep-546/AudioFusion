@@ -37,14 +37,14 @@ class StreamService : Service() {
             state.value = "Connecting"
             val invite = intent?.getStringExtra("invitation").orEmpty()
             Thread {
-                try { transmit(session,invite) }
+                try { transmit(session,invite,intent?.getBooleanExtra("shareBand",false)==true) }
                 catch (e: Exception) { if (running) main.post { state.value = "Sharing ended. " + e.message } }
                 finally { main.post { stopSelf() } }
             }.start()
         } catch (e: Exception) { state.value = e.message ?: "Unable to start capture"; stopSelf() }
         return START_NOT_STICKY
     }
-    private fun transmit(session: MediaProjection, invitation: String) {
+    private fun transmit(session: MediaProjection, invitation: String, shareBand: Boolean) {
         val parts = invitation.split(',')
         require(parts.size == 4 && parts.drop(2).all { it.matches(Regex("[a-fA-F0-9]{64}")) }) { "Invalid invitation" }
         fun decode(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -64,10 +64,19 @@ class StreamService : Service() {
         socket.connect(InetSocketAddress(parts[0], port),5000)
         socket.soTimeout = 8000
         (ctx.socketFactory.createSocket(socket,parts[0],port,true) as SSLSocket).use { tls ->
+            if (shareBand) tls.sslParameters = tls.sslParameters.apply { applicationProtocols = arrayOf("audiofusion-wlan1") }
             tls.startHandshake()
             val out = DataOutputStream(tls.outputStream)
             out.writeBytes("AF01"); out.write(decode(parts[3])); out.flush()
             require(tls.inputStream.read() == 1) { "PC declined the invitation" }
+            if (tls.applicationProtocol == "audiofusion-wlan1") {
+                val frequency = runCatching {
+                    val cm = requireNotNull(getSystemService(android.net.ConnectivityManager::class.java))
+                    val info = cm.getNetworkCapabilities(cm.activeNetwork)?.transportInfo as? android.net.wifi.WifiInfo
+                    info?.frequency ?: 0
+                }.getOrDefault(0)
+                out.writeInt(frequency)
+            }
             val config = AudioPlaybackCaptureConfiguration.Builder(session).addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME).build()
             val format = AudioFormat.Builder().setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -108,4 +117,6 @@ class StreamService : Service() {
         super.onDestroy()
     }
 }
+
+
 

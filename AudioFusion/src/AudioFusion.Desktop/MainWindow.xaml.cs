@@ -63,30 +63,111 @@ public sealed partial class MainWindow : Window
         } catch (Exception ex) { WifiStatus.Text = ex.Message; }
         finally { selecting = false; }
     }
-    private async void StopWifi(object sender, RoutedEventArgs args)
+    readonly AudioTransportCoordinator transport = new();
+    InputMode preference;
+    int switchingGeneration;
+    DateTimeOffset fallbackAfter;
+    private async Task StopInputs()
     {
-        var slot = SelectedSlot;
-        if (slot?.Engine == null) return;
-        var active = slot.Engine;
-        slots.Remove(slot);
-        Receivers.SelectedIndex = slots.Count - 1;
-        try { await active.DisposeAsync(); }
-        catch (Exception ex) { WifiStatus.Text = ex.Message; }
+        foreach(var pair in connections.ToArray()) {
+            pair.Value.Dispose();
+            connections.Remove(pair.Key);
+        }
+        foreach(var slot in slots.ToArray()) {
+            if(slot.Engine!=null) await slot.Engine.DisposeAsync();
+            slots.Remove(slot);
+        }
+        Status.Text="Bluetooth phone audio inactive.";
+        WifiStatus.Text="Wi-Fi receiver stopped.";
     }
-    private void StartWifi(object sender, RoutedEventArgs args)
+    private async Task Switch(InputMode mode, bool fallback=false)
     {
-        if (slots.Count >= 8) { WifiStatus.Text = "Stop a receiver before opening another. Eight invitations are open."; return; }
-        if (Interfaces.SelectedItem is not System.Net.IPAddress address) { WifiStatus.Text = "Connect to a private local network first."; return; }
+        var device=Sources.SelectedItem as DeviceInformation;
+        if(mode==InputMode.Bluetooth && device==null) {
+            Pages.SelectedIndex=1;
+            Status.Text="Select a paired phone and press Connect.";
+            TransportStatus.Text=Status.Text;
+            return;
+        }
+        if(!transport.Switching && mode==InputMode.Bluetooth && device!=null && connections.TryGetValue(device.Id,out var existing) && existing.State==AudioPlaybackConnectionState.Opened) return;
+        if(!transport.Switching && mode==InputMode.Wifi && slots.Any(s=>s.Engine?.Finished==false)) {
+            Pages.SelectedIndex=2;
+            return;
+        }
+        int generation=++switchingGeneration;
+        TransportStatus.Text=$"Switching phone audio to {mode}…";
         try {
+            await transport.Select(mode,StopInputs,async token=>{
+                if(closed) throw new OperationCanceledException();
+                if(mode==InputMode.Bluetooth) await OpenBluetooth(device!,token);
+                if(mode==InputMode.Wifi) OpenWifi();
+            });
+            if(generation!=switchingGeneration) return;
+            preference=mode;
+            Preferred.SelectedIndex=(int)mode;
+            SavePreferences();
+            TransportStatus.Text=mode switch {InputMode.None=>"Phone audio stopped.",InputMode.Wifi=>"Wi-Fi ready. Accept the invitation on the phone to start audio.",_=>"Bluetooth receiver open. Play media on the phone."};
+            codec.Record(TransportStatus.Text);
+        } catch(OperationCanceledException) { }
+        catch(Exception ex) {
+            if(generation!=switchingGeneration) return;
+            Status.Text=WifiStatus.Text=TransportStatus.Text=$"Phone audio switch failed: {ex.Message}";
+            codec.Record(TransportStatus.Text);
+            if(!fallback && AutoFallback.IsChecked==true && mode!=InputMode.None && DateTimeOffset.UtcNow>=fallbackAfter) {
+                fallbackAfter=DateTimeOffset.UtcNow.AddMinutes(1);
+                var alternate=mode==InputMode.Bluetooth?InputMode.Wifi:InputMode.Bluetooth;
+                codec.Record($"Attempting enabled fallback to {alternate}.");
+                await Switch(alternate,true);
+                TransportStatus.Text="Fallback: "+TransportStatus.Text;
+            }
+        }
+    }
+    private void OverviewDiagnostics(object sender,RoutedEventArgs args) => Pages.SelectedIndex=4;
+    private async void QuickStop(object sender,RoutedEventArgs args)
+    {
+        await Switch(InputMode.None);
+        Pages.SelectedIndex=0;
+    }
+    private void QuickMute(object sender,RoutedEventArgs args)
+    {
+        try {
+            if(selectedEndpoint==null) { QuickFeedback.Text="Choose an output device in Mixer."; return; }
+            var endpoint=selectedEndpoint.AudioEndpointVolume;
+            endpoint.Mute=!endpoint.Mute;
+            QuickFeedback.Text=$"{selectedEndpoint.FriendlyName} · {(endpoint.Mute?"Muted":"Unmuted")}";
+        } catch(Exception ex) { QuickFeedback.Text=ex.Message; }
+    }
+    private void CopyInvitation(object sender,RoutedEventArgs args)
+    {
+        if(string.IsNullOrWhiteSpace(Invite.Text)) { WifiStatus.Text="Create an invitation first."; return; }
+        try {
+            var package=new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(Invite.Text);
+            var options=new Windows.ApplicationModel.DataTransfer.ClipboardContentOptions { IsAllowedInHistory=false, IsRoamable=false };
+            WifiStatus.Text=Windows.ApplicationModel.DataTransfer.Clipboard.SetContentWithOptions(package,options)?"Private invitation copied.":"Clipboard unavailable.";
+        } catch(Exception ex) { WifiStatus.Text=ex.Message; }
+    }
+    private void OverviewMixer(object sender,RoutedEventArgs args) => Pages.SelectedIndex=3;
+    private async void ApplyTransport(object sender,RoutedEventArgs args) {
+        var mode=(InputMode)Preferred.SelectedIndex;
+        await Switch(mode);
+        if(mode==InputMode.Wifi && transport.Mode==mode) Pages.SelectedIndex=2;
+    }
+    private async void StopWifi(object sender,RoutedEventArgs args) { if(slots.Count>0) await Switch(InputMode.None); }
+    private async void StartWifi(object sender,RoutedEventArgs args) => await Switch(InputMode.Wifi);
+    private void OpenWifi()
+    {
+            if(Interfaces.SelectedItem is not System.Net.IPAddress address) throw new InvalidOperationException("Select a private local network address.");
             var slot = new SourceSlot(++nextNumber);
             int targetMs = Profile.SelectedIndex switch { 0 => 30, 2 => 150, _ => 60 };
             slot.Engine = new WifiReceiver(address, (Output.SelectedItem as OutputChoice)?.Id, targetMs, message => DispatcherQueue.TryEnqueue(() => {
+                if (!slots.Contains(slot)) return;
                 slot.Status = message;
+                TransportStatus.Text=message;
                 if (slot == SelectedSlot) WifiStatus.Text = message;
             }));
             slots.Add(slot);
             Receivers.SelectedItem = slot;
-        } catch (Exception ex) { WifiStatus.Text = ex.Message; }
     } 
     private async Task ShowInvitation(WifiReceiver active)
     {
@@ -103,6 +184,12 @@ public sealed partial class MainWindow : Window
     }
     private void PageChanged(object sender, SelectionChangedEventArgs args)
     {
+        if (Pages?.SelectedItem is PivotItem shown && Equals(shown.Header,"Mixer") && selectedEndpoint!=null) meterTimer.Start();
+        else meterTimer.Stop();
+        if (Pages?.SelectedItem is PivotItem mixer && Equals(mixer.Header,"Mixer") && MixerStatus!=null && transport.Mode==InputMode.Bluetooth) MixerStatus.Text="Bluetooth phone volume is managed by Windows.";
+        if (Pages?.SelectedItem is PivotItem overview && Equals(overview.Header,"Overview") && OverviewInfo!=null) {
+            try { OverviewInfo.Text=$"{selectedEndpoint?.FriendlyName??"Output unavailable"} · {selectedEndpoint?.AudioClient.MixFormat.SampleRate} Hz · volume {selectedEndpoint?.AudioEndpointVolume.MasterVolumeLevelScalar:P0} · {devices.Count} available phone sources"; } catch(Exception ex) { OverviewInfo.Text=ex.Message; }
+        }
         if (sender is Pivot pivot && pivot.SelectedItem is PivotItem page && Diagnostics != null && Equals(page.Header, "Diagnostics"))
             RefreshDiagnostics(sender, args);
     }
@@ -111,6 +198,7 @@ public sealed partial class MainWindow : Window
         using var process = System.Diagnostics.Process.GetCurrentProcess();
         var lines = new List<string> {
             $"Bluetooth receiver connections: {connections.Values.Count(c => c.State == AudioPlaybackConnectionState.Opened)}",
+            $"Exclusive phone transport: {transport.Mode}",
             $"Working memory: {process.WorkingSet64 / 1048576.0:F1} MiB",
             $"Wi-Fi PCM frames received: {receiver?.FrameCount ?? 0}",
             $"Wi-Fi buffer resets: {receiver?.BufferResets ?? 0}"
@@ -166,8 +254,31 @@ public sealed partial class MainWindow : Window
             TraceFeedback.Text="Saved report to "+dialog.FileName;
         } catch(Exception ex) { TraceFeedback.Text=ex.Message; }
     }
+    private bool scanning;
+    private async void NetworkSettings(object sender,RoutedEventArgs args)
+    {
+        try { if(!await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:network-wifi"))) WirelessResult.Text="Open Network & internet in Windows Settings."; }
+        catch(Exception ex) { WirelessResult.Text=ex.Message; }
+    }
+    private async void CheckWireless(object sender,RoutedEventArgs args)
+    {
+        var button=(Button)sender;
+        button.IsEnabled=false;
+        WirelessResult.Text="Reading current connection and recent WLAN events…";
+        try {
+            var w=await Task.Run(WirelessDiagnosticsService.Read);
+            int count=connections.Values.Count(c=>c.State==AudioPlaybackConnectionState.Opened);
+            var active=slots.Where(s=>s.Engine?.Streaming==true).ToList();
+            var phone=string.Join(", ",active.Select(s=>s.Engine!.PhoneFrequency).Where(f=>f>0).Select(f=>$"{f} MHz"));
+            var text=$"{w.Time:T} · Wi-Fi {(w.Connected?"connected":"inactive")} · {w.Adapter}\nLaptop: {w.Band}, channel {w.Channel}, signal {w.Signal}, BSS frequency {w.Frequency?.ToString()??"unknown"} MHz\nPhone Wi-Fi: {(phone.Length>0?phone:"Unknown · check the connected network details on your phone")}\nOpen Bluetooth inputs: {count} · Streaming Wi-Fi PCM sources: {active.Count}\nPlayback endpoint selected in Mixer: {selectedEndpoint?.FriendlyName??"Unknown"} · Bluetooth output link unverified\nDiscovery: {(scanning?"user scan active":"paired-source watcher only")}\nPhysical drivers:\n{w.Drivers}\nRecent WLAN disconnect/failure events (UTC): {w.Events}\nEstimated coexistence risk: {WirelessCoexistenceService.Assess(w.Band,count,scanning)}";
+            if(HideWirelessAdvice.IsChecked!=true && w.Band=="2.4 GHz" && count>0) text+="\nKeep internet connected and try 5 or 6 GHz Wi-Fi on both devices, or Ethernet on the PC. For Wi-Fi PCM, disconnect the phone Bluetooth input before starting the companion.";
+            WirelessResult.Text=text;
+            codec.Record(text);
+        } catch(Exception ex) { WirelessResult.Text="Wireless details unavailable. "+ex.Message; }
+        finally { button.IsEnabled=true; }
+    }
     private bool settingsReady;
-    private sealed record Preferences(int Theme, bool Background, int Profile);
+    private sealed record Preferences(int Theme, bool Background, int Profile, bool HideAdvice=false, InputMode PreferredMode=InputMode.None,bool Fallback=false);
     private static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioFusion", "appearance.json");
 
     public MainWindow()
@@ -197,20 +308,27 @@ public sealed partial class MainWindow : Window
         Theme.SelectedIndex = Math.Clamp(prefs.Theme, 0, 2);
         Profile.SelectedIndex = Math.Clamp(prefs.Profile, 0, 2);
         KeepRunning.IsOn = prefs.Background;
+        HideWirelessAdvice.IsChecked=prefs.HideAdvice;
+        HideWirelessAdvice.Click += (_,_)=>SavePreferences();
+        preference=prefs.PreferredMode;
+        Preferred.SelectedIndex=(int)preference;
+        AutoFallback.IsChecked=prefs.Fallback;
+        AutoFallback.Click+=(_,_)=>SavePreferences();
         settingsReady = true;
         Profile.SelectionChanged += (_, _) => SavePreferences();
         KeepRunning.Toggled += (_, _) => SavePreferences(); 
         Closed += async (_, _) => {
             closed = true;
+            await transport.Select(InputMode.None,StopInputs,_=>Task.CompletedTask);
             if (codec.Active) { try { await codec.Stop(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); } }
             if (tray != null) { tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); }
             meterTimer.Stop();
             ClearSessions();
             selectedEndpoint?.Dispose();
             if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop();
-            foreach (var connection in connections.Values) connection.Dispose();
+
             connections.Clear();
-            foreach (var slot in slots.ToArray()) if (slot.Engine != null) await slot.Engine.DisposeAsync();
+
         };
     }
 
@@ -225,7 +343,11 @@ public sealed partial class MainWindow : Window
             watcher.Removed += (_, update) => DispatcherQueue.TryEnqueue(() => {
                 var item = devices.FirstOrDefault(d => d.Id == update.Id);
                 if (item != null) devices.Remove(item);
-                if (connections.Remove(update.Id, out var connection)) connection.Dispose();
+                if (connections.Remove(update.Id, out var connection)) {
+                    connection.Dispose();
+                    Status.Text=TransportStatus.Text="Bluetooth phone disconnected.";
+                    codec.Record(Status.Text);
+                }
             });
             watcher.EnumerationCompleted += (_, _) => DispatcherQueue.TryEnqueue(() =>
                 Status.Text = devices.Count == 0 ? "No compatible paired phones found." : "Select a phone to connect.");
@@ -233,36 +355,19 @@ public sealed partial class MainWindow : Window
         } catch (Exception ex) { Status.Text = ex.Message; }
     }
 
-    private async void Connect(object sender, RoutedEventArgs args)
+    private async void Connect(object sender,RoutedEventArgs args) => await Switch(InputMode.Bluetooth);
+    private async Task OpenBluetooth(DeviceInformation device,CancellationToken token)
     {
-        if (Sources.SelectedItem is not DeviceInformation device) { Status.Text = "Select a paired phone first."; return; }
-        if (connections.ContainsKey(device.Id)) { Status.Text = "This source already has an open or pending connection."; return; }
-        AudioPlaybackConnection? connection = null;
-        try {
-            connection = AudioPlaybackConnection.TryCreateFromId(device.Id) ?? throw new InvalidOperationException("Windows could not open this source.");
-            connections.Add(device.Id, connection);
-            Status.Text = $"Connecting to {device.Name}…";
-            await connection.StartAsync();
-            var result = await connection.OpenAsync();
-            if (result.Status != AudioPlaybackConnectionOpenResultStatus.Success) throw new InvalidOperationException(result.Status.ToString());
-            if (!closed && connections.GetValueOrDefault(device.Id) == connection) Status.Text = $"Connected to {device.Name}. Play media on the phone.";
-        } catch (Exception ex) {
-            if (connection != null && connections.GetValueOrDefault(device.Id) == connection) {
-                connections.Remove(device.Id);
-                connection.Dispose();
-                Status.Text = ex.Message;
-            } else if (!closed && connection == null) Status.Text = ex.Message;
-        }
+        var connection=AudioPlaybackConnection.TryCreateFromId(device.Id) ?? throw new InvalidOperationException("Windows could not open this phone.");
+        connections.Add(device.Id,connection);
+        Status.Text=$"Connecting to {device.Name}…";
+        await connection.StartAsync().AsTask(token);
+        var result=await connection.OpenAsync().AsTask(token);
+        if(result.Status!=AudioPlaybackConnectionOpenResultStatus.Success || connections.GetValueOrDefault(device.Id)!=connection)
+            throw new InvalidOperationException($"Bluetooth connection ended: {result.Status}");
+        Status.Text=$"Connected to {device.Name}.";
     }
-
-    private void Disconnect(object sender, RoutedEventArgs args)
-    {
-        if (Sources.SelectedItem is DeviceInformation device && connections.Remove(device.Id, out var connection)) {
-            connection.Dispose();
-            Status.Text = $"Disconnected from {device.Name}.";
-        } else Status.Text = "Select a connected phone.";
-    }
-
+    private async void Disconnect(object sender,RoutedEventArgs args) { if(connections.Count>0) await Switch(InputMode.None); }
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private MMDevice? selectedEndpoint;
     private bool readingEndpoint;
@@ -334,9 +439,11 @@ public sealed partial class MainWindow : Window
             selectedEndpoint = choice.Id == null ? enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia) : enumerator.GetDevice(choice.Id);
             foreach (var slot in slots) slot.Engine?.SelectOutput(choice.Id);
             var mix = selectedEndpoint.AudioClient.MixFormat;
+            codec.Record($"Selected render endpoint: {selectedEndpoint.FriendlyName}, {mix.Channels} channels, {mix.SampleRate} Hz");
             RouteInfo.Text = $"{selectedEndpoint.FriendlyName} · {mix.Channels} channels · {mix.SampleRate / 1000.0:g} kHz" + (mix.Channels == 1 ? " · Mono output. Choose stereo headphones for music." : "");
+            OverviewInfo.Text=RouteInfo.Text;
             ReadEndpoint();
-            meterTimer.Start();
+            if (Pages.SelectedItem is PivotItem current && Equals(current.Header,"Mixer")) meterTimer.Start();
         } catch (Exception ex) { MixerStatus.Text = ex.Message; }
     }
     private void ReadEndpoint()
@@ -395,13 +502,14 @@ public sealed partial class MainWindow : Window
         var button = (Button)sender;
         button.IsEnabled = false;
         try {
+            scanning=true;
             PairStatus.Text = "Searching for discoverable devices…";
             var found = await DeviceInformation.FindAllAsync(BluetoothDevice.GetDeviceSelectorFromPairingState(false));
             Nearby.ItemsSource = found.Where(d => d.Pairing.CanPair).ToList();
             Nearby.SelectedIndex = 0;
             PairStatus.Text = Nearby.SelectedItem == null ? "No devices found. Enable pairing on the phone and scan again." : "Choose the device you want to pair.";
         } catch (Exception ex) { PairStatus.Text = ex.Message; }
-        finally { button.IsEnabled = true; }
+        finally { scanning=false; button.IsEnabled = true; }
     }
     private async void Pair(object sender, RoutedEventArgs args)
     {
@@ -447,10 +555,15 @@ public sealed partial class MainWindow : Window
         if (!settingsReady) return;
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
-            File.WriteAllText(SettingsFile, JsonSerializer.Serialize(new Preferences(Theme.SelectedIndex, KeepRunning.IsOn, Profile.SelectedIndex)));
+            File.WriteAllText(SettingsFile, JsonSerializer.Serialize(new Preferences(Theme.SelectedIndex, KeepRunning.IsOn, Profile.SelectedIndex, HideWirelessAdvice.IsChecked==true,preference,AutoFallback.IsChecked==true)));
         } catch (Exception ex) { Status.Text = $"Appearance could not be saved. {ex.Message}"; }
     }
 }
+
+
+
+
+
 
 
 

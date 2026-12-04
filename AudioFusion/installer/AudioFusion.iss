@@ -2,7 +2,7 @@
 AppId=AudioFusion.Desktop
 AppName=AudioFusion
 #ifndef ReleaseVersion
-#define ReleaseVersion "0.3.0"
+#define ReleaseVersion "0.5.0"
 #endif
 AppVersion={#ReleaseVersion}
 VersionInfoVersion={#ReleaseVersion}
@@ -26,4 +26,5 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubd
 Name: "{userprograms}\AudioFusion"; Filename: "{app}\AudioFusion.Desktop.exe"
 [Run]
 Filename: "{app}\AudioFusion.Desktop.exe"; Description: "Open AudioFusion"; Flags: nowait postinstall skipifsilent
+
 
